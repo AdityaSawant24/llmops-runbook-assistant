@@ -1,0 +1,18 @@
+# Python
+.venv/
+__pycache__/
+*.pyc
+
+# Search index the app builds (recreated on each run)
+index/
+
+# Secrets: never commit these
+.env
+*.pem
+*.key
+secrets.json
+
+# Editors and OS
+.vscode/
+.DS_Store
+Thumbs.db
