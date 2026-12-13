@@ -1,0 +1,66 @@
+# Eval gate: runs the 30-question eval set on every push and pull request,
+# and fails the check if the answer pass rate drops below 80%.
+name: eval-gate
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:   # adds a "Run workflow" button in the Actions tab
+
+jobs:
+  eval:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@v6
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install Python packages
+        run: pip install -r requirements.txt
+
+      - name: Install Ollama
+        run: curl -fsSL https://ollama.com/install.sh | sh
+
+      - name: Start Ollama and pull the models
+        run: |
+          # The installer usually starts Ollama as a service. Start it by hand if it did not.
+          if ! curl -sf http://localhost:11434/ > /dev/null; then
+            nohup ollama serve > ollama.log 2>&1 &
+          fi
+          for i in $(seq 1 30); do
+            curl -sf http://localhost:11434/ > /dev/null && break
+            sleep 2
+          done
+          ollama pull nomic-embed-text
+          ollama pull llama3.2:3b
+
+      - name: Run the eval gate
+        run: python evals/run_evals.py --min-pass-rate 0.8
+
+      - name: Add the results to the job summary
+        if: always() && hashFiles('evals/results.json') != ''
+        run: |
+          python - <<'EOF' >> "$GITHUB_STEP_SUMMARY"
+          import json
+          summary = json.load(open("evals/results.json"))["summary"]
+          print("## Eval results")
+          print("| Metric | Value |")
+          print("|---|---|")
+          for key, value in summary.items():
+              print(f"| {key} | {value} |")
+          EOF
+
+      - name: Save the detailed results
+        if: always() && hashFiles('evals/results.json') != ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: eval-results
+          path: evals/results.json
