@@ -14,12 +14,14 @@ Usage:
 
 import argparse
 import json
+import os
 import sys
 import time
 from datetime import datetime, timezone
 from pathlib import Path
 
 import ollama
+from opentelemetry import trace
 
 from search import search
 
@@ -30,6 +32,14 @@ LOG_FILE = Path(__file__).parent / "logs" / "requests.jsonl"
 # hosted model. The local model itself costs nothing per request.
 EXAMPLE_PRICE_PER_M_INPUT = 0.15
 EXAMPLE_PRICE_PER_M_OUTPUT = 0.60
+
+# Tracing is off unless PHOENIX_TRACING=1, so the app and the CI eval gate run without a Phoenix server.
+# When on, spans go to Phoenix at http://localhost:6006 and use OpenInference attribute names,
+# which Phoenix shows as a retriever step and an LLM step.
+if os.environ.get("PHOENIX_TRACING") == "1":
+    from phoenix.otel import register
+    register(project_name="runbook-assistant", batch=True)
+tracer = trace.get_tracer("runbook-assistant")
 
 SYSTEM_PROMPT = (
     "You are an on-call assistant. Answer the question using only the runbook "
@@ -46,29 +56,52 @@ def build_prompt(question, chunks):
 
 
 def answer(question, top=3):
-    """Return the answer plus everything needed to log and evaluate it."""
-    start = time.perf_counter()
-    chunks = search(question, top)
-    search_ms = (time.perf_counter() - start) * 1000
+    """Return the answer plus everything needed to log and evaluate it.
+    Creates one trace: a parent 'answer' span with a 'search' span and an 'llm' span inside it."""
+    with tracer.start_as_current_span("answer") as root:
+        root.set_attribute("openinference.span.kind", "CHAIN")
+        root.set_attribute("input.value", question)
+        start = time.perf_counter()
 
-    response = ollama.chat(
-        model=CHAT_MODEL,
-        messages=[
-            {"role": "system", "content": SYSTEM_PROMPT},
-            {"role": "user", "content": build_prompt(question, chunks)},
-        ],
-        options={"temperature": 0},   # same question, same answer: needed for repeatable evals
-    )
-    total_ms = (time.perf_counter() - start) * 1000
+        with tracer.start_as_current_span("search") as span:
+            span.set_attribute("openinference.span.kind", "RETRIEVER")
+            span.set_attribute("input.value", question)
+            chunks = search(question, top)
+            for i, c in enumerate(chunks):
+                span.set_attribute(f"retrieval.documents.{i}.document.id", f"{c['source']} > {c['section']}")
+                span.set_attribute(f"retrieval.documents.{i}.document.score", c["score"])
+                span.set_attribute(f"retrieval.documents.{i}.document.content", c["text"])
+        search_ms = (time.perf_counter() - start) * 1000
 
-    input_tokens = response.prompt_eval_count or 0
-    output_tokens = response.eval_count or 0
-    cost = (input_tokens * EXAMPLE_PRICE_PER_M_INPUT + output_tokens * EXAMPLE_PRICE_PER_M_OUTPUT) / 1_000_000
+        prompt = build_prompt(question, chunks)
+        with tracer.start_as_current_span("llm") as span:
+            span.set_attribute("openinference.span.kind", "LLM")
+            span.set_attribute("llm.model_name", CHAT_MODEL)
+            span.set_attribute("input.value", prompt)
+            response = ollama.chat(
+                model=CHAT_MODEL,
+                messages=[
+                    {"role": "system", "content": SYSTEM_PROMPT},
+                    {"role": "user", "content": prompt},
+                ],
+                options={"temperature": 0},   # same question, same answer: needed for repeatable evals
+            )
+            input_tokens = response.prompt_eval_count or 0
+            output_tokens = response.eval_count or 0
+            text = response.message.content.strip()
+            span.set_attribute("output.value", text)
+            span.set_attribute("llm.token_count.prompt", input_tokens)
+            span.set_attribute("llm.token_count.completion", output_tokens)
+            span.set_attribute("llm.token_count.total", input_tokens + output_tokens)
+        total_ms = (time.perf_counter() - start) * 1000
+
+        cost = (input_tokens * EXAMPLE_PRICE_PER_M_INPUT + output_tokens * EXAMPLE_PRICE_PER_M_OUTPUT) / 1_000_000
+        root.set_attribute("output.value", text)
 
     return {
         "timestamp": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "question": question,
-        "answer": response.message.content.strip(),
+        "answer": text,
         "sources": [f"{c['source']} > {c['section']}" for c in chunks],
         "model": CHAT_MODEL,
         "search_ms": round(search_ms),
