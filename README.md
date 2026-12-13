@@ -9,7 +9,7 @@ Everything runs locally with [Ollama](https://ollama.com). No API keys, no cloud
 ## Architecture
 
 ```mermaid
-flowchart LR
+flowchart TD
     Q[Question] --> S[search.py<br/>embed question]
     R[(runbooks/*.md)] --> C[Split into sections<br/>and embed once]
     C --> I[(index/<br/>cached vectors)]
