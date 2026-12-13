@@ -6,6 +6,7 @@ __pycache__/
 # Search index the app builds (recreated on each run)
 index/
 logs/
+evals/results.json
 
 # Secrets: never commit these
 .env
