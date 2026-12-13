@@ -5,8 +5,13 @@ name: eval-gate
 on:
   push:
     branches: [main]
+    paths-ignore: ["**.md", "docs/**"]
   pull_request:
+    paths-ignore: ["**.md", "docs/**"]
   workflow_dispatch:   # adds a "Run workflow" button in the Actions tab
+
+env:
+  PYTHONUNBUFFERED: "1"   # print each eval line as it happens, not all at the end
 
 jobs:
   eval:
