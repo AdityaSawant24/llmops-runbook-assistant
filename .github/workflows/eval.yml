@@ -5,9 +5,9 @@ name: eval-gate
 on:
   push:
     branches: [main]
-    paths-ignore: ["**.md", "docs/**"]
+    paths-ignore: ["README.md", "docs/**"]
   pull_request:
-    paths-ignore: ["**.md", "docs/**"]
+    paths-ignore: ["README.md", "docs/**"]
   workflow_dispatch:   # adds a "Run workflow" button in the Actions tab
 
 env:
